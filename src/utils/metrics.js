@@ -399,3 +399,280 @@ export function mergeDetailAndLive(detailSnapshot = null, liveServer = null) {
   }
   return merged
 }
+
+const REGION_ZH = {
+  CN: '中国',
+  US: '美国',
+  TW: '中国台湾',
+  HK: '中国香港',
+  MO: '中国澳门',
+  JP: '日本',
+  SG: '新加坡',
+  KR: '韩国',
+  DE: '德国',
+  GB: '英国',
+  UK: '英国',
+  FR: '法国',
+  NL: '荷兰',
+  CA: '加拿大',
+  AU: '澳大利亚',
+  RU: '俄罗斯',
+  MY: '马来西亚',
+  TH: '泰国',
+  VN: '越南',
+  IN: '印度'
+}
+
+const REGION_EN = {
+  CN: 'China',
+  US: 'United States',
+  TW: 'Taiwan, China',
+  HK: 'Hong Kong, China',
+  MO: 'Macau, China',
+  JP: 'Japan',
+  SG: 'Singapore',
+  KR: 'South Korea',
+  DE: 'Germany',
+  GB: 'United Kingdom',
+  UK: 'United Kingdom',
+  FR: 'France',
+  NL: 'Netherlands',
+  CA: 'Canada',
+  AU: 'Australia',
+  RU: 'Russia',
+  MY: 'Malaysia',
+  TH: 'Thailand',
+  VN: 'Vietnam',
+  IN: 'India'
+}
+
+export function formatRegionLabel(region, lang = 'zh') {
+  const code = String(region || '').trim().toUpperCase()
+  if (!code) return '--'
+  const dict = lang === 'zh' ? REGION_ZH : REGION_EN
+  return dict[code] || code
+}
+
+function classifyPingBlockTier(val) {
+  if (val === false || val === undefined) return 'empty'
+  if (val === null) return 'timeout'
+  const n = Number(val)
+  if (!Number.isFinite(n)) return 'empty'
+  if (n > 200) return 'high'
+  if (n >= 80) return 'mid'
+  return 'good'
+}
+
+function classifyLossBlockTier(val) {
+  if (val === false || val === undefined) return 'empty'
+  if (val === null) return 'timeout'
+  const n = Number(val)
+  if (!Number.isFinite(n)) return 'empty'
+  if (n >= 10) return 'bad'
+  if (n > 0) return 'warn'
+  return 'good'
+}
+
+function rightAlignBlocks(arr, slots, getter, classifier) {
+  const clean = Array.isArray(arr) ? arr.slice(-slots) : []
+  const pad = Math.max(0, slots - clean.length)
+  const out = []
+  for (let i = 0; i < pad; i++) {
+    out.push({ tier: 'empty', value: null })
+  }
+  for (const item of clean) {
+    const val = getter(item)
+    out.push({ tier: classifier(val), value: val })
+  }
+  return out
+}
+
+export function buildCarrierHistoryStrips(server = {}, config = {}, slots = 16) {
+  const cfg = config || {}
+  const defs = [
+    { key: 'ct', pKey: 'ping_ct', lKey: 'loss_ct', label: cfg.custom_ct_name || '电信', color: '#ec6a9c' },
+    { key: 'cu', pKey: 'ping_cu', lKey: 'loss_cu', label: cfg.custom_cu_name || '联通', color: '#f9d34a' },
+    { key: 'cm', pKey: 'ping_cm', lKey: 'loss_cm', label: cfg.custom_cm_name || '移动', color: '#6bb8f0' },
+    { key: 'bd', pKey: 'ping_bd', lKey: 'loss_bd', label: cfg.custom_bd_name || 'BGP', color: '#f25f6b' }
+  ]
+
+  const pingArr = Array.isArray(server?.ping) ? server.ping : []
+  const lossArr = Array.isArray(server?.loss) ? server.loss : []
+  const out = []
+
+  for (const def of defs) {
+    const ping = formatPing(server?.[def.pKey])
+    const loss = formatLoss(server?.[def.lKey])
+    const hasHistPing = pingArr.some((pt) => pt && pt[def.key] !== false && pt[def.key] !== undefined)
+    if (ping === null && loss === null && !hasHistPing) continue
+
+    const pingBlocks = pingArr.length > 0
+      ? rightAlignBlocks(pingArr, slots, (pt) => pt?.[def.key], classifyPingBlockTier)
+      : rightAlignBlocks(
+          ping ? [server?.[def.pKey]] : [],
+          slots,
+          (v) => v,
+          classifyPingBlockTier
+        )
+
+    const lossBlocks = lossArr.length > 0
+      ? rightAlignBlocks(lossArr, slots, (pt) => pt?.[def.key], classifyLossBlockTier)
+      : rightAlignBlocks(
+          loss ? [server?.[def.lKey]] : [],
+          slots,
+          (v) => v,
+          classifyLossBlockTier
+        )
+
+    out.push({
+      key: def.key,
+      label: def.label,
+      color: def.color,
+      ping,
+      loss,
+      pingBlocks,
+      lossBlocks
+    })
+  }
+  return out
+}
+
+function classifyCapsuleTier(rtt, loss) {
+  if (rtt === null || loss === null) return 'bad'
+  const lNum = Number(loss)
+  if (Number.isFinite(lNum)) {
+    if (lNum >= 10) return 'bad'
+    if (lNum > 0) return 'warn'
+  }
+  const rNum = Number(rtt)
+  if (Number.isFinite(rNum)) {
+    return 'ok'
+  }
+  return 'empty'
+}
+
+export function buildModalLatencyCapsules(historyRows = [], server = {}, config = {}, slots = 40) {
+  const cfg = config || {}
+  const defs = [
+    { key: 'ct', pKey: 'ping_ct', lKey: 'loss_ct', label: cfg.custom_ct_name || '电信', color: '#ec6a9c' },
+    { key: 'cu', pKey: 'ping_cu', lKey: 'loss_cu', label: cfg.custom_cu_name || '联通', color: '#f9d34a' },
+    { key: 'cm', pKey: 'ping_cm', lKey: 'loss_cm', label: cfg.custom_cm_name || '移动', color: '#6bb8f0' },
+    { key: 'bd', pKey: 'ping_bd', lKey: 'loss_bd', label: cfg.custom_bd_name || 'BGP', color: '#f25f6b' },
+    { key: 'node_1', pKey: 'ping_node_1', lKey: 'loss_node_1', label: cfg.node_1_name || 'Node 1', color: '#a78bfa' },
+    { key: 'node_2', pKey: 'ping_node_2', lKey: 'loss_node_2', label: cfg.node_2_name || 'Node 2', color: '#22c55e' },
+    { key: 'node_3', pKey: 'ping_node_3', lKey: 'loss_node_3', label: cfg.node_3_name || 'Node 3', color: '#fb923c' },
+    { key: 'node_4', pKey: 'ping_node_4', lKey: 'loss_node_4', label: cfg.node_4_name || 'Node 4', color: '#f472b6' }
+  ]
+
+  const rows = Array.isArray(historyRows) ? historyRows : []
+  const count = Math.max(1, Number(slots) || 40)
+  const out = []
+
+  for (const def of defs) {
+    const livePing = formatPing(server?.[def.pKey])
+    const liveLoss = formatLoss(server?.[def.lKey])
+    const hasHist = rows.some((r) => r && r[def.pKey] !== false && r[def.pKey] !== undefined)
+    if (livePing === null && liveLoss === null && !hasHist) continue
+
+    const validRtts = []
+    const validLosses = []
+    const configuredRows = []
+
+    for (const r of rows) {
+      if (!r) continue
+      const pRaw = r[def.pKey]
+      const lRaw = r[def.lKey]
+      if ((pRaw === false || pRaw === undefined) && (lRaw === false || lRaw === undefined)) {
+        continue
+      }
+      if (pRaw !== false && pRaw !== undefined && pRaw !== null && Number.isFinite(Number(pRaw))) {
+        validRtts.push(Number(pRaw))
+      }
+      if (lRaw !== false && lRaw !== undefined && lRaw !== null && Number.isFinite(Number(lRaw))) {
+        validLosses.push(Number(lRaw))
+      }
+      configuredRows.push({ rtt: pRaw, loss: lRaw, ts: r.timestamp || null })
+    }
+
+    // Downsample / bin or right-align into `slots` capsules
+    const capsules = []
+    if (configuredRows.length === 0) {
+      for (let i = 0; i < count - 1; i++) {
+        capsules.push({ tier: 'empty', rtt: null, loss: null, ts: null })
+      }
+      const rttVal = server?.[def.pKey]
+      const lossVal = server?.[def.lKey]
+      capsules.push({
+        tier: classifyCapsuleTier(rttVal, lossVal),
+        rtt: rttVal === false ? null : rttVal ?? null,
+        loss: lossVal === false ? null : lossVal ?? null,
+        ts: server?.last_updated || null
+      })
+    } else if (configuredRows.length <= count) {
+      const pad = count - configuredRows.length
+      for (let i = 0; i < pad; i++) {
+        capsules.push({ tier: 'empty', rtt: null, loss: null, ts: null })
+      }
+      for (const pt of configuredRows) {
+        capsules.push({
+          tier: classifyCapsuleTier(pt.rtt, pt.loss),
+          rtt: pt.rtt ?? null,
+          loss: pt.loss ?? null,
+          ts: pt.ts
+        })
+      }
+    } else {
+      for (let b = 0; b < count; b++) {
+        const start = Math.floor((b * configuredRows.length) / count)
+        const end = Math.max(start + 1, Math.floor(((b + 1) * configuredRows.length) / count))
+        const slice = configuredRows.slice(start, end)
+        let worstTier = 'ok'
+        let sumRtt = 0
+        let cntRtt = 0
+        let maxLoss = 0
+        for (const pt of slice) {
+          const t = classifyCapsuleTier(pt.rtt, pt.loss)
+          if (t === 'bad') worstTier = 'bad'
+          else if (t === 'warn' && worstTier !== 'bad') worstTier = 'warn'
+          if (pt.rtt !== null && pt.rtt !== false && pt.rtt !== undefined && Number.isFinite(Number(pt.rtt))) {
+            sumRtt += Number(pt.rtt)
+            cntRtt += 1
+          }
+          if (pt.loss !== null && pt.loss !== false && pt.loss !== undefined && Number.isFinite(Number(pt.loss))) {
+            maxLoss = Math.max(maxLoss, Number(pt.loss))
+          }
+        }
+        capsules.push({
+          tier: worstTier,
+          rtt: cntRtt > 0 ? Math.round((sumRtt / cntRtt) * 10) / 10 : null,
+          loss: maxLoss,
+          ts: slice[slice.length - 1]?.ts || null
+        })
+      }
+    }
+
+    const avgMs = validRtts.length > 0
+      ? Math.round(validRtts.reduce((a, b) => a + b, 0) / validRtts.length)
+      : (livePing && !livePing.timeout ? Math.round(livePing.value) : null)
+    const minMs = validRtts.length > 0 ? Math.round(Math.min(...validRtts)) : avgMs
+    const maxMs = validRtts.length > 0 ? Math.round(Math.max(...validRtts)) : avgMs
+    const lossPct = validLosses.length > 0
+      ? Number((validLosses.reduce((a, b) => a + b, 0) / validLosses.length).toFixed(1))
+      : (liveLoss && !liveLoss.timeout ? liveLoss.value : 0)
+
+    out.push({
+      key: def.key,
+      label: def.label,
+      color: def.color,
+      mode: String(server?.ping_mode || 'TCP').toUpperCase(),
+      avgMs,
+      minMs,
+      maxMs,
+      lossPct,
+      latestPing: livePing,
+      latestLoss: liveLoss,
+      capsules
+    })
+  }
+  return out
+}

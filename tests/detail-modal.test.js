@@ -227,3 +227,83 @@ test('createApiClient.fetchHistory supports suppressAuthCallback for unauthentic
   )
   assert.equal(authCalled, 1)
 })
+
+test('buildCarrierHistoryStrips creates right-aligned 16-block ping & loss strips honoring 3-state semantics', () => {
+  const buildCarrierHistoryStrips = req('buildCarrierHistoryStrips')
+  const rows = buildCarrierHistoryStrips(
+    {
+      ping_ct: 42,
+      loss_ct: 0,
+      ping_cu: 162,
+      loss_cu: 5,
+      ping_cm: 260,
+      loss_cm: 25,
+      ping_bd: false,
+      loss_bd: false,
+      ping: [
+        { ct: 35, cu: 150, cm: 220 },
+        { ct: 42, cu: 162, cm: null }
+      ],
+      loss: [
+        { ct: 0, cu: 0, cm: 12 },
+        { ct: 0, cu: 5, cm: null }
+      ]
+    },
+    { custom_ct_name: '电信', custom_cu_name: '联通', custom_cm_name: '移动' },
+    16
+  )
+
+  assert.equal(rows.length, 3)
+  assert.equal(rows[0].key, 'ct')
+  assert.equal(rows[0].pingBlocks.length, 16)
+  assert.equal(rows[0].lossBlocks.length, 16)
+  assert.equal(rows[0].pingBlocks[13].tier, 'empty')
+  assert.equal(rows[0].pingBlocks[14].tier, 'good')
+  assert.equal(rows[0].pingBlocks[15].tier, 'good')
+  assert.equal(rows[1].pingBlocks[15].tier, 'mid')
+  assert.equal(rows[1].lossBlocks[15].tier, 'warn')
+  assert.equal(rows[2].pingBlocks[14].tier, 'high')
+  assert.equal(rows[2].pingBlocks[15].tier, 'timeout')
+  assert.equal(rows[2].lossBlocks[15].tier, 'timeout')
+})
+
+test('buildModalLatencyCapsules summarizes stats and builds 40 vertical capsule entries per carrier', () => {
+  const buildModalLatencyCapsules = req('buildModalLatencyCapsules')
+  const historyRows = Array.from({ length: 80 }, (_, idx) => ({
+    timestamp: 1700000000000 + idx * 10000,
+    ping_ct: 40 + (idx % 5),
+    loss_ct: 0,
+    ping_cu: 165,
+    loss_cu: idx === 10 ? 5 : 0,
+    ping_cm: 180,
+    loss_cm: idx === 79 ? 50 : 0,
+    ping_bd: false,
+    loss_bd: false
+  }))
+
+  const capsules = buildModalLatencyCapsules(
+    historyRows,
+    { ping_ct: 42, loss_ct: 0, ping_cu: 165, loss_cu: 0, ping_cm: 180, loss_cm: 50 },
+    { custom_ct_name: '广东电信', custom_cu_name: '广东联通', custom_cm_name: '广东移动' },
+    40
+  )
+
+  assert.equal(capsules.length, 3)
+  assert.equal(capsules[0].label, '广东电信')
+  assert.equal(capsules[0].minMs, 40)
+  assert.equal(capsules[0].maxMs, 44)
+  assert.equal(capsules[0].capsules.length, 40)
+  assert.equal(capsules[0].capsules.every((c) => c.tier === 'ok'), true)
+  assert.equal(capsules[1].capsules.some((c) => c.tier === 'warn'), true)
+  assert.equal(capsules[2].capsules[39].tier, 'bad')
+})
+
+test('formatRegionLabel maps common ISO codes to localized zh/en names', () => {
+  const formatRegionLabel = req('formatRegionLabel')
+  assert.equal(formatRegionLabel('CN', 'zh'), '中国')
+  assert.equal(formatRegionLabel('US', 'zh'), '美国')
+  assert.equal(formatRegionLabel('TW', 'zh'), '中国台湾')
+  assert.equal(formatRegionLabel('JP', 'en'), 'Japan')
+  assert.equal(formatRegionLabel('xx', 'zh'), 'XX')
+  assert.equal(formatRegionLabel('', 'zh'), '--')
+})

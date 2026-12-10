@@ -57,3 +57,38 @@ test('moodStickerKey maps mood IDs and falls back to shredding', () => {
   assert.equal(moodStickerKey('unknown-state'), 'shredding')
   assert.equal(moodStickerKey(null), 'shredding')
 })
+
+test('buildMeterBlocks builds segmented blocks clamping invalid values', () => {
+  const buildMeterBlocks = req('buildMeterBlocks')
+  const zero = buildMeterBlocks(0, 18)
+  assert.equal(zero.length, 18)
+  assert.equal(zero.every((b) => b.filled === false), true)
+
+  const tiny = buildMeterBlocks(0.68, 18)
+  assert.equal(tiny.filter((b) => b.filled).length, 1)
+
+  const mid = buildMeterBlocks(50, 18)
+  assert.equal(mid.filter((b) => b.filled).length, 9)
+
+  const over = buildMeterBlocks(130, 18)
+  assert.equal(over.filter((b) => b.filled).length, 18)
+
+  const bad = buildMeterBlocks(NaN, 18)
+  assert.equal(bad.filter((b) => b.filled).length, 0)
+})
+
+test('buildSpeedSparklinePath generates valid SVG polyline points without NaN', () => {
+  const buildSpeedSparklinePath = req('buildSpeedSparklinePath')
+  assert.equal(buildSpeedSparklinePath([], 120, 24), '')
+  const single = buildSpeedSparklinePath([512], 120, 24)
+  assert.ok(single.includes(','))
+  assert.equal(single.includes('NaN'), false)
+
+  const flat = buildSpeedSparklinePath([0, 0, 0], 120, 24)
+  assert.equal(flat.split(' ').length, 3)
+  assert.equal(flat.includes('NaN'), false)
+
+  const wave = buildSpeedSparklinePath([100, 400, 200, 800], 120, 24)
+  assert.equal(wave.split(' ').length, 4)
+  assert.equal(wave.includes('NaN'), false)
+})

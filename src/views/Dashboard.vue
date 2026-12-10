@@ -19,6 +19,7 @@ const props = defineProps({
 const t = computed(() => MESSAGES[appState.lang] || MESSAGES.zh)
 
 const servers = ref([])
+const speedHistoryMap = ref({})
 const selectedServerRef = ref(null)
 const stats = ref({
   total: 0,
@@ -94,13 +95,66 @@ function recomputeLiveStats() {
   }
 }
 
+function appendLatencySample(srv, sample) {
+  const payload = sample?.data || sample?.payload || sample?.metrics || sample || {}
+  const ts = sample?.ts || payload?.timestamp || payload?.last_updated || Date.now()
+  const pingKeys = ['ct', 'cu', 'cm', 'bd']
+  const hasPing = pingKeys.some((k) => payload[`ping_${k}`] !== undefined)
+  const hasLoss = pingKeys.some((k) => payload[`loss_${k}`] !== undefined)
+
+  if (!hasPing && !hasLoss) return srv
+  const nextSrv = { ...srv }
+  if (hasPing) {
+    const pt = { ts }
+    for (const k of pingKeys) {
+      const val = payload[`ping_${k}`] !== undefined ? payload[`ping_${k}`] : nextSrv[`ping_${k}`]
+      if (val !== undefined) pt[k] = val
+    }
+    const prevArr = Array.isArray(nextSrv.ping) ? nextSrv.ping : []
+    nextSrv.ping = [...prevArr, pt].slice(-32)
+  }
+  if (hasLoss) {
+    const lpt = { ts }
+    for (const k of pingKeys) {
+      const val = payload[`loss_${k}`] !== undefined ? payload[`loss_${k}`] : nextSrv[`loss_${k}`]
+      if (val !== undefined) lpt[k] = val
+    }
+    const prevLoss = Array.isArray(nextSrv.loss) ? nextSrv.loss : []
+    nextSrv.loss = [...prevLoss, lpt].slice(-32)
+  }
+  return nextSrv
+}
+
+function recordSpeedPoint(key, srv) {
+  const prev = speedHistoryMap.value[key] || { in: [], out: [] }
+  const inVal = Number(srv?.net_in_speed || 0)
+  const outVal = Number(srv?.net_out_speed || 0)
+  speedHistoryMap.value = {
+    ...speedHistoryMap.value,
+    [key]: {
+      in: [...prev.in, inVal].slice(-24),
+      out: [...prev.out, outVal].slice(-24)
+    }
+  }
+}
+
 function applyFlushedBatch(batchMap) {
   if (!batchMap || Object.keys(batchMap).length === 0) return
+  const nextSpeeds = { ...speedHistoryMap.value }
   servers.value = servers.value.map((srv) => {
     const key = `${srv._apiIndex || 0}:${srv.id}`
     const sample = batchMap[key]
-    return sample ? mergeServerSample(srv, sample) : srv
+    if (!sample) return srv
+    let updated = mergeServerSample(srv, sample)
+    updated = appendLatencySample(updated, sample)
+    const prev = nextSpeeds[key] || { in: [], out: [] }
+    nextSpeeds[key] = {
+      in: [...prev.in, Number(updated.net_in_speed || 0)].slice(-24),
+      out: [...prev.out, Number(updated.net_out_speed || 0)].slice(-24)
+    }
+    return updated
   })
+  speedHistoryMap.value = nextSpeeds
   recomputeLiveStats()
 }
 
@@ -195,6 +249,17 @@ async function fetchInitialServers(initWs = true) {
     })
 
     servers.value = allServers
+    const seedSpeed = {}
+    for (const s of allServers) {
+      const key = `${s._apiIndex || 0}:${s.id}`
+      const existing = speedHistoryMap.value[key]
+      const inVal = Number(s.net_in_speed || 0)
+      const outVal = Number(s.net_out_speed || 0)
+      seedSpeed[key] = existing
+        ? { in: [...existing.in, inVal].slice(-24), out: [...existing.out, outVal].slice(-24) }
+        : { in: [inVal], out: [outVal] }
+    }
+    speedHistoryMap.value = seedSpeed
     stats.value = aggStats
     hasLoadedOnce = true
     if (initWs && targets.length > 0) {
@@ -324,6 +389,7 @@ onBeforeUnmount(() => {
         :key="`${srv._apiIndex || 0}:${srv.id}`"
         :server="srv"
         :sys-config="sysConfig"
+        :speed-history="speedHistoryMap[`${srv._apiIndex || 0}:${srv.id}`] || { in: [], out: [] }"
         :t="t"
         @open="openServer"
       />

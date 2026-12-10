@@ -2,9 +2,10 @@
 import { computed } from 'vue'
 import { appState } from '../composables/useAppState.js'
 import {
+  buildCarrierHistoryStrips,
+  computeTrafficQuota,
   formatBytes,
   formatMb,
-  formatPing,
   formatPrice,
   formatSpeed,
   formatUptime,
@@ -12,20 +13,21 @@ import {
   getFlagPath,
   getOsIconPath,
   isServerOnline,
-  parseGpuInfo
+  loadLevel,
+  parseGpuInfo,
+  parseLoadAvg
 } from '../utils/metrics.js'
-import { gaugeDash, gaugeLevel } from '../utils/visual.js'
+import { buildMeterBlocks, buildSpeedSparklinePath, gaugeLevel } from '../utils/visual.js'
 import { getStickerUrl } from '../utils/stickers.js'
 
 const props = defineProps({
   server: { type: Object, required: true },
   sysConfig: { type: Object, default: () => ({}) },
+  speedHistory: { type: Object, default: () => ({ in: [], out: [] }) },
   t: { type: Object, required: true }
 })
 
 const emit = defineEmits(['open'])
-
-const GAUGE_R = 26
 
 const online = computed(() => isServerOnline(props.server))
 const mood = computed(() => getBocchiMood(props.server))
@@ -41,16 +43,46 @@ const diskPct = computed(() => {
   return total > 0 ? Math.min(100, (Number(props.server.disk_used || 0) / total) * 100) : 0
 })
 
-const cpuDash = computed(() => gaugeDash(cpuPct.value, GAUGE_R))
-const ramDash = computed(() => gaugeDash(ramPct.value, GAUGE_R))
-const diskDash = computed(() => gaugeDash(diskPct.value, GAUGE_R))
+const loadAvg = computed(() => parseLoadAvg(props.server.load_avg))
+const load1Val = computed(() => (loadAvg.value ? loadAvg.value.l1 : 0))
+const loadPct = computed(() => {
+  const cores = Number(props.server.cpu_cores || 1) || 1
+  return Math.min(100, Math.max(0, (load1Val.value / cores) * 100))
+})
+
+const cpuBlocks = computed(() => buildMeterBlocks(cpuPct.value, 18))
+const ramBlocks = computed(() => buildMeterBlocks(ramPct.value, 18))
+const diskBlocks = computed(() => buildMeterBlocks(diskPct.value, 18))
+const loadBlocks = computed(() => buildMeterBlocks(loadPct.value, 18))
+
+const cpuLvl = computed(() => gaugeLevel(cpuPct.value))
+const ramLvl = computed(() => gaugeLevel(ramPct.value))
+const diskLvl = computed(() => gaugeLevel(diskPct.value))
+const loadLvl = computed(() => loadLevel(load1Val.value, props.server.cpu_cores))
+
+const outSparkPoints = computed(() => buildSpeedSparklinePath(props.speedHistory?.out || [], 120, 24))
+const inSparkPoints = computed(() => buildSpeedSparklinePath(props.speedHistory?.in || [], 120, 24))
+
+const trafficQuota = computed(() => computeTrafficQuota(props.server))
+const quotaPct = computed(() => {
+  if (trafficQuota.value.hasLimit) return trafficQuota.value.percent
+  // Unlimited plan: show an ambient indicator bar proportional to monthly usage
+  return 0
+})
+const quotaBlocks = computed(() => buildMeterBlocks(quotaPct.value, 24))
+const quotaLvl = computed(() => gaugeLevel(quotaPct.value))
+const remainingBytes = computed(() =>
+  trafficQuota.value.hasLimit ? Math.max(0, trafficQuota.value.limitBytes - trafficQuota.value.usedBytes) : 0
+)
+
+const carrierStrips = computed(() => buildCarrierHistoryStrips(props.server, appState.config, 16))
 
 const tagsList = computed(() =>
   String(props.server.tags || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
-    .slice(0, 4)
+    .slice(0, 3)
 )
 
 const priceInfo = computed(() => {
@@ -59,59 +91,6 @@ const priceInfo = computed(() => {
 })
 
 const gpuList = computed(() => parseGpuInfo(props.server.gpu_info))
-
-const latencyChips = computed(() => {
-  const cfg = appState.config || {}
-  const defs = [
-    { key: 'ping_ct', label: cfg.custom_ct_name || '电信', color: '#ec6a9c' },
-    { key: 'ping_cu', label: cfg.custom_cu_name || '联通', color: '#f9d34a' },
-    { key: 'ping_cm', label: cfg.custom_cm_name || '移动', color: '#6bb8f0' },
-    { key: 'ping_bd', label: cfg.custom_bd_name || 'BGP', color: '#f25f6b' }
-  ]
-  return defs
-    .map((d) => ({ ...d, formatted: formatPing(props.server[d.key]) }))
-    .filter((d) => d.formatted !== null)
-})
-
-const showSparkline = computed(() =>
-  props.sysConfig?.show_three_net_details === true &&
-  Array.isArray(props.server.ping) &&
-  props.server.ping.length > 0
-)
-
-const sparklineSeries = computed(() => {
-  if (!showSparkline.value) return []
-  const points = props.server.ping
-  const keys = [
-    { key: 'ct', color: '#ec6a9c' },
-    { key: 'cu', color: '#f9d34a' },
-    { key: 'cm', color: '#6bb8f0' },
-    { key: 'bd', color: '#f25f6b' }
-  ]
-  const vals = []
-  for (const p of points) {
-    for (const k of keys) {
-      if (typeof p[k.key] === 'number' && p[k.key] >= 0) vals.push(p[k.key])
-    }
-  }
-  const maxV = Math.max(10, ...vals)
-  const w = 260
-  const h = 42
-  return keys
-    .map((k) => {
-      const coords = points
-        .map((p, idx) => {
-          const v = p[k.key]
-          if (typeof v !== 'number') return null
-          const x = points.length === 1 ? w / 2 : (idx / (points.length - 1)) * w
-          const y = h - 4 - (v / maxV) * (h - 8)
-          return `${x.toFixed(1)},${y.toFixed(1)}`
-        })
-        .filter(Boolean)
-      return { color: k.color, points: coords.join(' ') }
-    })
-    .filter((s) => s.points.includes(','))
-})
 
 function onFlagError(ev) {
   if (ev.target && !ev.target.dataset.fallback) {
@@ -130,12 +109,13 @@ function onOsError(ev) {
 
 <template>
   <article
-    class="server-card glass"
+    class="server-card glass sc-v3"
     :class="{ offline: !online, wobble: wobbleActive }"
     @click="emit('open', server)"
   >
     <img class="mood-sticker" :src="getStickerUrl(mood.id)" alt="" />
 
+    <!-- Header Row -->
     <div class="card-head">
       <div class="node-title-row">
         <img
@@ -168,105 +148,229 @@ function onOsError(ev) {
       <span v-for="tag in tagsList" :key="tag" class="tag-badge">#{{ tag }}</span>
     </div>
 
-    <div class="gauges-row">
-      <div class="gauge-item">
-        <div class="gauge-svg-wrap">
-          <svg class="gauge-svg" viewBox="0 0 64 64">
-            <circle class="gauge-track" cx="32" cy="32" :r="GAUGE_R" />
-            <circle
-              class="gauge-arc"
-              :class="gaugeLevel(cpuPct)"
-              cx="32"
-              cy="32"
-              :r="GAUGE_R"
-              :stroke-dasharray="cpuDash.dasharray"
-              :stroke-dashoffset="cpuDash.dashoffset"
-            />
-          </svg>
-          <span class="gauge-center">{{ cpuPct.toFixed(0) }}%</span>
+    <!-- 2x2 Segmented Block Meters (Image 1 Style × Bocchi Palette) -->
+    <div class="sc-meters-grid">
+      <!-- CPU -->
+      <div class="sc-meter-box">
+        <div class="sc-meter-top">
+          <span class="sc-meter-title">
+            <span class="sc-mini-dot" style="background: var(--clip-blue)"></span>
+            {{ t.cpu }}
+          </span>
+          <strong class="sc-meter-pct num">{{ cpuPct.toFixed(2) }}<small>%</small></strong>
         </div>
-        <span class="gauge-label">{{ t.cpu }}</span>
-        <span class="gauge-sub">{{ server.cpu_cores ? `${server.cpu_cores}C` : '--' }}</span>
+        <div class="sc-meter-sub num">{{ server.cpu_cores ? `${server.cpu_cores} ${t.coresUnit}` : '--' }}</div>
+        <div class="sc-seg-bar" :class="'tone-' + cpuLvl">
+          <span
+            v-for="b in cpuBlocks"
+            :key="b.index"
+            class="sc-seg"
+            :class="{ filled: b.filled }"
+          ></span>
+        </div>
       </div>
 
-      <div class="gauge-item">
-        <div class="gauge-svg-wrap">
-          <svg class="gauge-svg" viewBox="0 0 64 64">
-            <circle class="gauge-track" cx="32" cy="32" :r="GAUGE_R" />
-            <circle
-              class="gauge-arc"
-              :class="gaugeLevel(ramPct)"
-              cx="32"
-              cy="32"
-              :r="GAUGE_R"
-              :stroke-dasharray="ramDash.dasharray"
-              :stroke-dashoffset="ramDash.dashoffset"
-            />
-          </svg>
-          <span class="gauge-center">{{ ramPct.toFixed(0) }}%</span>
+      <!-- RAM -->
+      <div class="sc-meter-box">
+        <div class="sc-meter-top">
+          <span class="sc-meter-title">
+            <span class="sc-mini-dot" style="background: var(--pink-500)"></span>
+            {{ t.memory }}
+          </span>
+          <strong class="sc-meter-pct num">{{ ramPct.toFixed(2) }}<small>%</small></strong>
         </div>
-        <span class="gauge-label">{{ t.memory }}</span>
-        <span class="gauge-sub">{{ formatMb(server.ram_used) }}/{{ formatMb(server.ram_total) }}</span>
+        <div class="sc-meter-sub num">{{ formatMb(server.ram_used) }} / {{ formatMb(server.ram_total) }}</div>
+        <div class="sc-seg-bar" :class="'tone-' + ramLvl">
+          <span
+            v-for="b in ramBlocks"
+            :key="b.index"
+            class="sc-seg"
+            :class="{ filled: b.filled }"
+          ></span>
+        </div>
       </div>
 
-      <div class="gauge-item">
-        <div class="gauge-svg-wrap">
-          <svg class="gauge-svg" viewBox="0 0 64 64">
-            <circle class="gauge-track" cx="32" cy="32" :r="GAUGE_R" />
-            <circle
-              class="gauge-arc"
-              :class="gaugeLevel(diskPct)"
-              cx="32"
-              cy="32"
-              :r="GAUGE_R"
-              :stroke-dasharray="diskDash.dasharray"
-              :stroke-dashoffset="diskDash.dashoffset"
-            />
-          </svg>
-          <span class="gauge-center">{{ diskPct.toFixed(0) }}%</span>
+      <!-- Disk -->
+      <div class="sc-meter-box">
+        <div class="sc-meter-top">
+          <span class="sc-meter-title">
+            <span class="sc-mini-dot" style="background: var(--clip-yellow)"></span>
+            {{ t.disk }}
+          </span>
+          <strong class="sc-meter-pct num">{{ diskPct.toFixed(1) }}<small>%</small></strong>
         </div>
-        <span class="gauge-label">{{ t.disk }}</span>
-        <span class="gauge-sub">{{ formatMb(server.disk_used) }}/{{ formatMb(server.disk_total) }}</span>
+        <div class="sc-meter-sub num">{{ formatMb(server.disk_used) }} / {{ formatMb(server.disk_total) }}</div>
+        <div class="sc-seg-bar" :class="'tone-' + diskLvl">
+          <span
+            v-for="b in diskBlocks"
+            :key="b.index"
+            class="sc-seg"
+            :class="{ filled: b.filled }"
+          ></span>
+        </div>
+      </div>
+
+      <!-- Load -->
+      <div class="sc-meter-box">
+        <div class="sc-meter-top">
+          <span class="sc-meter-title">
+            <span class="sc-mini-dot" style="background: var(--ok-green)"></span>
+            {{ t.loadShort }}
+          </span>
+          <strong class="sc-meter-pct num">{{ load1Val.toFixed(2) }}</strong>
+        </div>
+        <div class="sc-meter-sub num">
+          {{ loadAvg ? `${loadAvg.l1.toFixed(2)} / ${loadAvg.l5.toFixed(2)} / ${loadAvg.l15.toFixed(2)}` : (server.load_avg || '--') }}
+        </div>
+        <div class="sc-seg-bar" :class="'tone-' + loadLvl">
+          <span
+            v-for="b in loadBlocks"
+            :key="b.index"
+            class="sc-seg"
+            :class="{ filled: b.filled }"
+          ></span>
+        </div>
       </div>
     </div>
 
-    <div class="net-grid">
-      <div>
-        <div class="net-col-label">{{ t.network }}</div>
-        <div class="net-col-val">
-          <span class="speed-down">↓{{ formatSpeed(server.net_in_speed) }}</span>
-          <span> / </span>
-          <span class="speed-up">↑{{ formatSpeed(server.net_out_speed) }}</span>
+    <!-- Dual Network Live Speed + Sparkline + Monthly Outbound/Inbound + Connections -->
+    <div class="sc-net-section">
+      <div class="sc-net-cols">
+        <!-- Upload -->
+        <div class="sc-net-col">
+          <div class="sc-net-head">
+            <span class="sc-net-dir speed-up">↑ {{ t.upload }}</span>
+            <strong class="sc-net-speed speed-up num">{{ formatSpeed(server.net_out_speed) }}</strong>
+          </div>
+          <div class="sc-net-wave-row">
+            <svg class="sc-mini-spark" viewBox="0 0 120 24" preserveAspectRatio="none">
+              <polyline
+                v-if="outSparkPoints"
+                fill="none"
+                stroke="#ec6a9c"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                :points="outSparkPoints"
+              />
+            </svg>
+            <span class="sc-realtime-chip">{{ t.realtimeTag }}</span>
+          </div>
+          <div v-if="sysConfig?.show_tf !== false" class="sc-net-period">
+            <span>{{ t.periodOutbound }}</span>
+            <strong class="num">{{ formatBytes(server.net_tx_monthly ?? server.net_tx) }}</strong>
+          </div>
+        </div>
+
+        <!-- Download -->
+        <div class="sc-net-col">
+          <div class="sc-net-head">
+            <span class="sc-net-dir speed-down">↓ {{ t.download }}</span>
+            <strong class="sc-net-speed speed-down num">{{ formatSpeed(server.net_in_speed) }}</strong>
+          </div>
+          <div class="sc-net-wave-row">
+            <svg class="sc-mini-spark" viewBox="0 0 120 24" preserveAspectRatio="none">
+              <polyline
+                v-if="inSparkPoints"
+                fill="none"
+                stroke="#6bb8f0"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                :points="inSparkPoints"
+              />
+            </svg>
+            <span class="sc-realtime-chip">{{ t.realtimeTag }}</span>
+          </div>
+          <div v-if="sysConfig?.show_tf !== false" class="sc-net-period">
+            <span>{{ t.periodInbound }}</span>
+            <strong class="num">{{ formatBytes(server.net_rx_monthly ?? server.net_rx) }}</strong>
+          </div>
         </div>
       </div>
-      <div v-if="sysConfig?.show_tf !== false">
-        <div class="net-col-label">{{ t.monthlyTraffic }}</div>
-        <div class="net-col-val">
-          ↓{{ formatBytes(server.net_rx_monthly ?? server.net_rx) }} / ↑{{ formatBytes(server.net_tx_monthly ?? server.net_tx) }}
+
+      <!-- Connections Row -->
+      <div class="sc-conn-row">
+        <span class="sc-conn-label">{{ t.connections }}</span>
+        <span class="sc-conn-vals num">
+          <span>TCP <strong>{{ server.tcp_conn ?? '--' }}</strong></span>
+          <span class="sc-sep">|</span>
+          <span>UDP <strong>{{ server.udp_conn ?? '--' }}</strong></span>
+          <template v-if="server.processes != null">
+            <span class="sc-sep">|</span>
+            <span>{{ t.procCount }} <strong>{{ server.processes }}</strong></span>
+          </template>
+        </span>
+      </div>
+    </div>
+
+    <!-- Remaining / Monthly Traffic Segmented Bar -->
+    <div v-if="sysConfig?.show_tf !== false" class="sc-quota-section">
+      <div class="sc-quota-head">
+        <span class="sc-quota-label">
+          {{ trafficQuota.hasLimit ? `${t.remainingTraffic} (${trafficQuota.percent.toFixed(0)}%)` : `${t.remainingTraffic} —` }}
+        </span>
+        <strong class="sc-quota-val num">
+          {{ trafficQuota.hasLimit ? formatBytes(remainingBytes) : formatBytes(trafficQuota.usedBytes) }}
+        </strong>
+      </div>
+      <div class="sc-seg-bar sc-seg-wide" :class="'tone-' + quotaLvl">
+        <span
+          v-for="b in quotaBlocks"
+          :key="b.index"
+          class="sc-seg"
+          :class="{ filled: b.filled }"
+        ></span>
+      </div>
+    </div>
+
+    <!-- Carrier Latency & Packet Loss History Block Matrix -->
+    <div v-if="carrierStrips.length > 0" class="sc-probe-matrix">
+      <div class="sc-probe-header">
+        <span></span>
+        <span class="sc-probe-col-head">{{ t.latencyCol }}</span>
+        <span class="sc-probe-col-head">{{ t.lossCol }}</span>
+      </div>
+
+      <div v-for="row in carrierStrips" :key="row.key" class="sc-probe-row">
+        <span class="sc-carrier-name">
+          <span class="lat-dot" :style="{ background: row.color }"></span>
+          <span>{{ row.label }}</span>
+        </span>
+
+        <!-- Ping Column -->
+        <div class="sc-strip-cell">
+          <span class="sc-strip-val num" :class="row.ping?.timeout ? 'is-bad' : ''">
+            {{ row.ping ? row.ping.text : '--' }}
+          </span>
+          <div class="sc-blocks-16">
+            <span
+              v-for="(blk, idx) in row.pingBlocks"
+              :key="idx"
+              class="sc-hist-blk"
+              :class="'ping-' + blk.tier"
+            ></span>
+          </div>
+        </div>
+
+        <!-- Loss Column -->
+        <div class="sc-strip-cell">
+          <span class="sc-strip-val num" :class="row.loss?.timeout ? 'is-bad' : ''">
+            {{ row.loss ? row.loss.text : '--' }}
+          </span>
+          <div class="sc-blocks-16">
+            <span
+              v-for="(blk, idx) in row.lossBlocks"
+              :key="idx"
+              class="sc-hist-blk"
+              :class="'loss-' + blk.tier"
+            ></span>
+          </div>
         </div>
       </div>
     </div>
 
-    <div v-if="latencyChips.length > 0" class="latency-chips">
-      <span v-for="chip in latencyChips" :key="chip.key" class="lat-chip">
-        <span class="lat-dot" :style="{ background: chip.color }"></span>
-        <span>{{ chip.label }}:</span>
-        <strong :style="{ color: chip.formatted.timeout ? '#e11d48' : 'inherit' }">{{ chip.formatted.text }}</strong>
-      </span>
-    </div>
-
-    <svg v-if="showSparkline && sparklineSeries.length > 0" viewBox="0 0 260 42" style="width: 100%; height: 42px">
-      <polyline
-        v-for="(s, idx) in sparklineSeries"
-        :key="idx"
-        fill="none"
-        :stroke="s.color"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        :points="s.points"
-      />
-    </svg>
-
+    <!-- Footer Meta -->
     <div class="card-foot">
       <span class="num">{{ t.uptime }}: {{ formatUptime(server.boot_time) }}</span>
       <span v-if="gpuList.length > 0" class="num">GPU: {{ gpuList[0].info ?? '--' }}%</span>
