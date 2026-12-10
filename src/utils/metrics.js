@@ -676,3 +676,9 @@ export function buildModalLatencyCapsules(historyRows = [], server = {}, config 
   }
   return out
 }
+
+export function resolveLatencyHours(hours) {
+  const n = Number(hours)
+  if (!Number.isFinite(n) || n <= 0) return 1
+  return Math.max(1, n)
+}

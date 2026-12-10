@@ -30,7 +30,8 @@ import {
   mergeDetailAndLive,
   mergeServerSample,
   parseGpuInfo,
-  parseLoadAvg
+  parseLoadAvg,
+  resolveLatencyHours
 } from '../utils/metrics.js'
 import { gaugeLevel } from '../utils/visual.js'
 import { getModalSceneUrl } from '../utils/stickers.js'
@@ -50,6 +51,7 @@ const emit = defineEmits(['close'])
 
 const detailSnapshot = ref(null)
 const historyRows = ref([])
+const latencyHistoryRows = ref([])
 const selectedHours = ref(0.167)
 const loadingDetail = ref(false)
 const loadingHistory = ref(false)
@@ -69,6 +71,7 @@ const gpuCanvas = ref(null)
 let charts = []
 let prevBodyOverflow = ''
 let activeFetchSeq = 0
+let oneHourCache = null
 
 const HOUR_LABELS_ZH = {
   0.167: '实时',
@@ -118,8 +121,9 @@ const priceInfo = computed(() =>
   server.value ? formatPrice(server.value.price, server.value.currency, server.value.billing_cycle) : null
 )
 
+const effectiveLatencyHours = computed(() => resolveLatencyHours(selectedHours.value))
 const latencyCapsules = computed(() =>
-  server.value ? buildModalLatencyCapsules(historyRows.value, server.value, appState.config, 40) : []
+  server.value ? buildModalLatencyCapsules(latencyHistoryRows.value, server.value, appState.config, 40) : []
 )
 
 const hasDiskIoHistory = computed(() =>
@@ -161,11 +165,11 @@ function destroyCharts() {
   charts = []
 }
 
-function formatTsLabel(ts) {
+function formatTsLabel(ts, hours = selectedHours.value) {
   const d = new Date(Number(ts))
   const hh = String(d.getHours()).padStart(2, '0')
   const mm = String(d.getMinutes()).padStart(2, '0')
-  if (selectedHours.value >= 48) {
+  if (hours >= 48) {
     return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`
   }
   return `${hh}:${mm}`
@@ -222,39 +226,44 @@ function makeLineChart(canvas, labels, datasets, { yTitle = '', ySuggestedMax = 
 function renderCharts() {
   destroyCharts()
   const rows = historyRows.value
-  if (rows.length === 0) return
+  const latRows = latencyHistoryRows.value
+  if (rows.length === 0 && latRows.length === 0) return
 
-  const labels = rows.map((r) => formatTsLabel(r.timestamp))
-
-  // 1. Latency Curve
-  const cfg = appState.config || {}
-  const pingDefs = [
-    { p: 'ping_ct', label: cfg.custom_ct_name || '电信', color: '#6bb8f0' },
-    { p: 'ping_cu', label: cfg.custom_cu_name || '联通', color: '#ec6a9c' },
-    { p: 'ping_cm', label: cfg.custom_cm_name || '移动', color: '#22c55e' },
-    { p: 'ping_bd', label: cfg.custom_bd_name || 'BGP', color: '#f9d34a' },
-    { p: 'ping_node_1', label: cfg.node_1_name || 'Node 1', color: '#a78bfa' },
-    { p: 'ping_node_2', label: cfg.node_2_name || 'Node 2', color: '#fb923c' },
-    { p: 'ping_node_3', label: cfg.node_3_name || 'Node 3', color: '#f472b6' },
-    { p: 'ping_node_4', label: cfg.node_4_name || 'Node 4', color: '#14b8a6' }
-  ]
-  const pingDatasets = []
-  for (const def of pingDefs) {
-    if (rows.some((r) => r[def.p] !== false && r[def.p] !== undefined)) {
-      pingDatasets.push({
-        label: def.label,
-        data: rows.map((r) => (r[def.p] === false || r[def.p] === undefined ? null : r[def.p])),
-        borderColor: def.color,
-        backgroundColor: `${def.color}22`,
-        fill: true,
-        borderWidth: 1.8,
-        tension: 0.25,
-        pointRadius: 0,
-        spanGaps: false
-      })
+  // 1. Latency Curve (clamped to >=1h window for sub-hour selections)
+  if (latRows.length > 0) {
+    const latLabels = latRows.map((r) => formatTsLabel(r.timestamp, effectiveLatencyHours.value))
+    const cfg = appState.config || {}
+    const pingDefs = [
+      { p: 'ping_ct', label: cfg.custom_ct_name || '电信', color: '#6bb8f0' },
+      { p: 'ping_cu', label: cfg.custom_cu_name || '联通', color: '#ec6a9c' },
+      { p: 'ping_cm', label: cfg.custom_cm_name || '移动', color: '#22c55e' },
+      { p: 'ping_bd', label: cfg.custom_bd_name || 'BGP', color: '#f9d34a' },
+      { p: 'ping_node_1', label: cfg.node_1_name || 'Node 1', color: '#a78bfa' },
+      { p: 'ping_node_2', label: cfg.node_2_name || 'Node 2', color: '#fb923c' },
+      { p: 'ping_node_3', label: cfg.node_3_name || 'Node 3', color: '#f472b6' },
+      { p: 'ping_node_4', label: cfg.node_4_name || 'Node 4', color: '#14b8a6' }
+    ]
+    const pingDatasets = []
+    for (const def of pingDefs) {
+      if (latRows.some((r) => r[def.p] !== false && r[def.p] !== undefined)) {
+        pingDatasets.push({
+          label: def.label,
+          data: latRows.map((r) => (r[def.p] === false || r[def.p] === undefined ? null : r[def.p])),
+          borderColor: def.color,
+          backgroundColor: `${def.color}22`,
+          fill: true,
+          borderWidth: 1.8,
+          tension: 0.25,
+          pointRadius: 0,
+          spanGaps: false
+        })
+      }
     }
+    makeLineChart(pingCanvas.value, latLabels, pingDatasets, { yTitle: 'ms' })
   }
-  makeLineChart(pingCanvas.value, labels, pingDatasets, { yTitle: 'ms' })
+
+  if (rows.length === 0) return
+  const labels = rows.map((r) => formatTsLabel(r.timestamp, selectedHours.value))
 
   // 2. CPU % & Load 1m
   makeLineChart(
@@ -419,9 +428,16 @@ async function loadInitialModalData() {
   historyError.value = ''
 
   try {
-    const [srvData, histData] = await Promise.all([
+    const hours = selectedHours.value
+    const latHours = resolveLatencyHours(hours)
+    const needSeparateLat = latHours !== hours
+
+    const [srvData, histData, latData] = await Promise.all([
       client.fetchServer(id),
-      client.fetchHistory(id, selectedHours.value, { suppressAuthCallback: selectedHours.value > 24 })
+      client.fetchHistory(id, hours, { suppressAuthCallback: hours > 24 }),
+      needSeparateLat
+        ? client.fetchHistory(id, latHours, { suppressAuthCallback: latHours > 24 })
+        : Promise.resolve(null)
     ])
     if (seq !== activeFetchSeq) return
 
@@ -434,7 +450,13 @@ async function loadInitialModalData() {
       }
     }
     detailSnapshot.value = merged
-    historyRows.value = Array.isArray(histData) ? histData : []
+    const histArr = Array.isArray(histData) ? histData : []
+    const latArr = needSeparateLat ? (Array.isArray(latData) ? latData : []) : histArr
+    if (latHours === 1) {
+      oneHourCache = latArr
+    }
+    historyRows.value = histArr
+    latencyHistoryRows.value = latArr
     await nextTick()
     renderCharts()
   } catch (e) {
@@ -455,15 +477,49 @@ async function switchHistoryRange(hours) {
   const id = props.serverId
   if (!client || !id) return
 
+  const latHours = resolveLatencyHours(hours)
+
+  // Reuse cached 1h payload directly when switching to 1h
+  if (hours === 1 && oneHourCache) {
+    historyAuthRequired.value = false
+    historyError.value = ''
+    historyRows.value = oneHourCache
+    latencyHistoryRows.value = oneHourCache
+    await nextTick()
+    renderCharts()
+    return
+  }
+
   loadingHistory.value = true
   historyAuthRequired.value = false
   historyError.value = ''
   const seq = ++activeFetchSeq
 
   try {
-    const rows = await client.fetchHistory(id, hours, { suppressAuthCallback: hours > 24 })
+    const needSeparateLat = latHours !== hours && !(latHours === 1 && oneHourCache)
+    const [rows, latRows] = await Promise.all([
+      client.fetchHistory(id, hours, { suppressAuthCallback: hours > 24 }),
+      needSeparateLat
+        ? client.fetchHistory(id, latHours, { suppressAuthCallback: latHours > 24 })
+        : Promise.resolve(null)
+    ])
     if (seq !== activeFetchSeq) return
-    historyRows.value = Array.isArray(rows) ? rows : []
+
+    const histArr = Array.isArray(rows) ? rows : []
+    let latArr
+    if (latHours === hours) {
+      latArr = histArr
+    } else if (latHours === 1 && oneHourCache) {
+      latArr = oneHourCache
+    } else {
+      latArr = Array.isArray(latRows) ? latRows : []
+    }
+    if (latHours === 1) {
+      oneHourCache = latArr
+    }
+
+    historyRows.value = histArr
+    latencyHistoryRows.value = latArr
     await nextTick()
     renderCharts()
   } catch (e) {
@@ -515,8 +571,10 @@ watch(
   () => [props.serverId, props.apiIndex],
   () => {
     selectedHours.value = 0.167
+    oneHourCache = null
     detailSnapshot.value = null
     historyRows.value = []
+    latencyHistoryRows.value = []
     destroyCharts()
     nowTick.value = Date.now()
     loadInitialModalData()
@@ -758,7 +816,7 @@ onBeforeUnmount(() => {
               <div v-if="latencyCapsules.length > 0" class="dm-comic-panel">
                 <div class="dm-comic-panel-head">
                   <span class="dm-comic-panel-title">{{ t.latencyMonitorTitle }}</span>
-                  <span class="dm-comic-reported num">{{ t.recentWindowLabel }} {{ hourLabels[selectedHours] }}</span>
+                  <span class="dm-comic-reported num">{{ t.recentWindowLabel }} {{ hourLabels[effectiveLatencyHours] }}</span>
                 </div>
                 <div class="dm-capsule-list">
                   <div v-for="c in latencyCapsules" :key="c.key" class="dm-capsule-item">

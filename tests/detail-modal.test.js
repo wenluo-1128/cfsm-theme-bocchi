@@ -307,3 +307,16 @@ test('formatRegionLabel maps common ISO codes to localized zh/en names', () => {
   assert.equal(formatRegionLabel('xx', 'zh'), 'XX')
   assert.equal(formatRegionLabel('', 'zh'), '--')
 })
+
+test('resolveLatencyHours clamps sub-hour windows to 1h while keeping >=1h windows', () => {
+  const resolveLatencyHours = req('resolveLatencyHours')
+  assert.equal(resolveLatencyHours(0.167), 1)
+  assert.equal(resolveLatencyHours(0.5), 1)
+  assert.equal(resolveLatencyHours(1), 1)
+  assert.equal(resolveLatencyHours(6), 6)
+  assert.equal(resolveLatencyHours(24), 24)
+  assert.equal(resolveLatencyHours(168), 168)
+  assert.equal(resolveLatencyHours(0), 1)
+  assert.equal(resolveLatencyHours(Number.NaN), 1)
+  assert.equal(resolveLatencyHours(undefined), 1)
+})
