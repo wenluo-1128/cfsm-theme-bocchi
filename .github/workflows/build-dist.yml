@@ -1,0 +1,110 @@
+name: Build Theme Dist
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-dist-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests and static guards
+        run: npm test
+
+      - name: Build production dist
+        run: npm run build
+
+      - name: Inject optional GitHub Pages runtime meta
+        env:
+          API_BASE: ${{ secrets.API_BASE }}
+          TITLE: ${{ secrets.TITLE }}
+          BACKGROUND_IMAGE: ${{ secrets.BACKGROUND_IMAGE }}
+          CSP_API: ${{ secrets.CSP_API }}
+          CSP_STATIC: ${{ secrets.CSP_STATIC }}
+        run: |
+          node - << 'EOF'
+          const fs = require('fs');
+          const file = 'dist/index.html';
+          let html = fs.readFileSync(file, 'utf8');
+          const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const isSafeHttpUrl = (raw) => {
+            try {
+              const u = new URL(String(raw || '').trim());
+              return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password && !/["'<>\\\r\n]/.test(u.href);
+            } catch {
+              return false;
+            }
+          };
+          const isSafeBackgroundUrl = (raw) => {
+            const val = String(raw || '').trim();
+            if (!val || /["'<>\\();\r\n{}]/.test(val)) return false;
+            if (isSafeHttpUrl(val)) return true;
+            return /^\/[A-Za-z0-9._~:/?#[\]@!$*+,;=%-]+$/.test(val);
+          };
+          const metas = [];
+          if (process.env.API_BASE) {
+            const safeBases = process.env.API_BASE.split(',').map((s) => s.trim()).filter(isSafeHttpUrl);
+            if (safeBases.length) {
+              metas.push(`<meta name="apiBase" content="${esc(safeBases.join(','))}">`);
+            }
+          }
+          if (process.env.TITLE) {
+            const safeTitle = esc(process.env.TITLE);
+            html = html.replace(/<title>.*?<\/title>/i, () => `<title>${safeTitle}</title>`);
+          }
+          if (process.env.BACKGROUND_IMAGE && isSafeBackgroundUrl(process.env.BACKGROUND_IMAGE)) {
+            const safeBg = JSON.stringify(process.env.BACKGROUND_IMAGE.trim());
+            metas.push(`<style>body{background-image:url(${safeBg});background-size:cover;background-attachment:fixed;}</style>`);
+          }
+          if (metas.length) html = html.replace(/<\/head>/i, () => `${metas.join('\n')}\n</head>`);
+          fs.writeFileSync(file, html, 'utf8');
+          EOF
+
+      - name: Append commit to dist branch
+        run: |
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          cp -r dist /tmp/theme-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git ls-remote --exit-code --heads origin dist >/dev/null 2>&1; then
+            git fetch origin dist:dist
+            git checkout dist
+            git rm -rf --ignore-unmatch . >/dev/null 2>&1 || true
+          else
+            git checkout --orphan dist
+            git rm -rf --cached . >/dev/null 2>&1 || true
+          fi
+
+          find . -maxdepth 1 ! -name '.' ! -name '.git' -exec rm -rf {} +
+          cp -r /tmp/theme-dist/* .
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit on dist."
+          else
+            git commit -m "$COMMIT_MSG"
+            git push origin dist
+          fi
