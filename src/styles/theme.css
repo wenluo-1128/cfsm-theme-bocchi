@@ -1949,7 +1949,7 @@ a {
   background: var(--gauge-track);
 }
 
-.sc-hist-blk.ping-good { background: var(--pink-500); }
+.sc-hist-blk.ping-good { background: #22c55e; }
 .sc-hist-blk.ping-mid { background: #f59e0b; }
 .sc-hist-blk.ping-high,
 .sc-hist-blk.ping-timeout { background: var(--kita-red); }

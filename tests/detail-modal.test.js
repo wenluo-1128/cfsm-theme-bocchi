@@ -113,15 +113,15 @@ test('buildProbeMatrix preserves 3-state semantics and classifies latency tiers'
     {
       ping_ct: 0,
       loss_ct: 0,
-      ping_cu: 72.4,
+      ping_cu: 150,
       loss_cu: 1.5,
-      ping_cm: 185,
+      ping_cm: 201,
       loss_cm: null,
       ping_bd: null,
       loss_bd: null,
       ping_node_1: false,
       loss_node_1: false,
-      ping_node_2: 34,
+      ping_node_2: 351,
       loss_node_2: 0,
       ping_node_3: undefined,
       ping_node_4: false
@@ -144,11 +144,11 @@ test('buildProbeMatrix preserves 3-state semantics and classifies latency tiers'
   assert.equal(matrix[0].tier, 'good')
 
   assert.equal(matrix[1].key, 'cu')
-  assert.equal(matrix[1].tier, 'mid')
+  assert.equal(matrix[1].tier, 'good')
   assert.equal(matrix[1].loss.text, '1.5%')
 
   assert.equal(matrix[2].key, 'cm')
-  assert.equal(matrix[2].tier, 'high')
+  assert.equal(matrix[2].tier, 'mid')
   assert.equal(matrix[2].loss.timeout, true)
 
   assert.equal(matrix[3].key, 'bd')
@@ -158,7 +158,7 @@ test('buildProbeMatrix preserves 3-state semantics and classifies latency tiers'
   assert.equal(matrix[4].key, 'node_2')
   assert.equal(matrix[4].label, 'Tokyo')
   assert.equal(matrix[4].color, '#22c55e')
-  assert.equal(matrix[4].tier, 'good')
+  assert.equal(matrix[4].tier, 'high')
 })
 
 test('mergeDetailAndLive preserves detail-only fields and applies fresher live metrics', () => {
@@ -232,20 +232,22 @@ test('buildCarrierHistoryStrips creates right-aligned 16-block ping & loss strip
   const buildCarrierHistoryStrips = req('buildCarrierHistoryStrips')
   const rows = buildCarrierHistoryStrips(
     {
-      ping_ct: 42,
+      ping_ct: 150,
       loss_ct: 0,
-      ping_cu: 162,
+      ping_cu: 350,
       loss_cu: 5,
-      ping_cm: 260,
+      ping_cm: 677,
       loss_cm: 25,
       ping_bd: false,
       loss_bd: false,
       ping: [
-        { ct: 35, cu: 150, cm: 220 },
-        { ct: 42, cu: 162, cm: null }
+        { ct: 35, cu: 151, cm: 351 },
+        { ct: 150, cu: 350, cm: 677 },
+        { ct: 149, cu: 201, cm: null }
       ],
       loss: [
         { ct: 0, cu: 0, cm: 12 },
+        { ct: 0, cu: 5, cm: 0 },
         { ct: 0, cu: 5, cm: null }
       ]
     },
@@ -257,13 +259,18 @@ test('buildCarrierHistoryStrips creates right-aligned 16-block ping & loss strip
   assert.equal(rows[0].key, 'ct')
   assert.equal(rows[0].pingBlocks.length, 16)
   assert.equal(rows[0].lossBlocks.length, 16)
-  assert.equal(rows[0].pingBlocks[13].tier, 'empty')
+  assert.equal(rows[0].pingBlocks[12].tier, 'empty')
+  assert.equal(rows[0].pingBlocks[13].tier, 'good')
   assert.equal(rows[0].pingBlocks[14].tier, 'good')
   assert.equal(rows[0].pingBlocks[15].tier, 'good')
+  assert.equal(rows[1].pingBlocks[13].tier, 'mid')
+  assert.equal(rows[1].pingBlocks[14].tier, 'mid')
   assert.equal(rows[1].pingBlocks[15].tier, 'mid')
   assert.equal(rows[1].lossBlocks[15].tier, 'warn')
+  assert.equal(rows[2].pingBlocks[13].tier, 'high')
   assert.equal(rows[2].pingBlocks[14].tier, 'high')
   assert.equal(rows[2].pingBlocks[15].tier, 'timeout')
+  assert.equal(rows[2].lossBlocks[13].tier, 'bad')
   assert.equal(rows[2].lossBlocks[15].tier, 'timeout')
 })
 

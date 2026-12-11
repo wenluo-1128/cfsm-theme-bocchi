@@ -357,9 +357,9 @@ export function buildProbeMatrix(server = {}, config = {}) {
     let tier = 'good'
     if (ping?.timeout || ping == null) {
       tier = 'timeout'
-    } else if (ping.value > 150) {
+    } else if (ping.value > 350) {
       tier = 'high'
-    } else if (ping.value >= 50) {
+    } else if (ping.value > 150) {
       tier = 'mid'
     }
 
@@ -458,8 +458,8 @@ function classifyPingBlockTier(val) {
   if (val === null) return 'timeout'
   const n = Number(val)
   if (!Number.isFinite(n)) return 'empty'
-  if (n > 200) return 'high'
-  if (n >= 80) return 'mid'
+  if (n > 350) return 'high'
+  if (n > 150) return 'mid'
   return 'good'
 }
 
